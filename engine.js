@@ -1,0 +1,118 @@
+/* Game rules: matching, scoring, picking prompts. No DOM in here. */
+(function (root) {
+  const ROUNDS = 7, SECONDS = 25, EPOCH = Date.UTC(2026, 11, 31) / 864e5;
+  const TIERS = {
+    b: { name: 'Blue chip', pts: 10, sq: '🟥' }, m: { name: 'Mid cap', pts: 30, sq: '🟧' },
+    s: { name: 'Small cap', pts: 60, sq: '🟨' }, v: { name: 'Deep value', pts: 85, sq: '🟩' },
+    u: { name: 'Unicorn', pts: 100, sq: '🦄' }, x: { name: 'Bear', pts: -30, sq: '🐻' },
+  };
+  /* A missed prompt loses points, but nobody drops below the $1 start. */
+  const add = (total, tier) => Math.max(0, total + TIERS[tier].pts);
+  const worth = pts => Math.pow(10, 12 * pts / (ROUNDS * 100));
+
+  const norm = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/ø/g, 'o').replace(/ł/g, 'l').replace(/ß/g, 'ss').replace(/&/g, ' and ').replace(/['’`.]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ').trim().replace(/^the (?=.)/, '');
+  const FILL = /\b(inc|corp|corporation|company|co|ltd|llc|plc|group|and|the|a|of)\b/g;
+  const loose = s => norm(s).replace(FILL, ' ').replace(/\s+/g, '');
+
+  function distance(a, b, max) {
+    if (Math.abs(a.length - b.length) > max) return max + 1;
+    let p2 = null, p = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const c = [i];
+      for (let j = 1; j <= b.length; j++) {
+        c[j] = Math.min(p[j] + 1, c[j - 1] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) c[j] = Math.min(c[j], p2[j - 2] + 1);
+      }
+      p2 = p; p = c;
+    }
+    return p[b.length];
+  }
+
+  const cache = {}, known = new Set();
+  function index(p) {
+    if (cache[p.id]) return cache[p.id];
+    const list = [], exact = new Map(), soft = new Map();
+    for (const tier of Object.keys(p.t)) for (const raw of p.t[tier].split(';')) {
+      if (!raw) continue;
+      const names = raw.split('='), a = { name: names[0], tier };
+      list.push(a);
+      for (const n of names) {
+        const k = norm(n), l = loose(n);
+        if (k && !exact.has(k)) exact.set(k, a);
+        if (l && !soft.has(l)) soft.set(l, a);
+      }
+    }
+    return cache[p.id] = { list, exact, soft };
+  }
+  /* Real words that sit one typo away from an answer but mean something else. */
+  'zambia iran iraq austria australia niger nigeria slovakia slovenia mauritania mauritius paraguay uruguay'
+    .split(' ').forEach(w => known.add(w));
+  const learn = prompts => prompts.forEach(p => index(p).exact.forEach((_, k) => known.add(k)));
+
+  function match(p, input) {
+    const a = find(p, input), words = norm(input).split(' ');
+    /* "Japanese yen" and "Polish zloty" count as the currency they end with. */
+    return a || p.id !== 'currency' || words.length < 2 ? a : find(p, words[words.length - 1]);
+  }
+  function find(p, input) {
+    const { exact, soft } = index(p), k = norm(input), l = loose(input);
+    if (!k) return null;
+    if (exact.has(k)) return exact.get(k);
+    if (l && soft.has(l)) return soft.get(l);
+    if (known.has(k) || k.length < 5) return null;
+    let best = null, bestD = 9, tie = false;
+    for (const [key, a] of exact) {
+      const len = Math.min(key.length, k.length), max = len >= 9 ? 2 : len >= 5 ? 1 : 0;
+      if (!max) continue;
+      const d = distance(k, key, max);
+      if (d > max) continue;
+      if (d < bestD) { best = a; bestD = d; tie = false; } else if (d === bestD && a !== best) tie = true;
+    }
+    return tie ? null : best;
+  }
+
+  function hash(s) { let h = 2166136261; for (const c of String(s)) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; }
+  function rng(seed) {
+    let a = hash(seed);
+    return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  }
+  function shuffle(list, seed) {
+    const r = rng(seed), a = list.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  }
+  /* Four everyday prompts (level 1) with three finance ones (level 2) in between. */
+  const mix = (easy, mid) => [easy[0], mid[0], easy[1], mid[1], easy[2], mid[2], easy[3]];
+  const level = (prompts, n) => prompts.filter(p => p.level === n);
+  /* Day 0 is launch day. The viewer's own calendar date decides which game is today's. */
+  const dayOf = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 864e5 - EPOCH;
+  const mod = (a, n) => (a % n + n) % n;
+  const cycle = prompts => Math.floor(Math.min(level(prompts, 1).length / 4, level(prompts, 2).length / 3));
+  function daily(prompts, day) {
+    const E = level(prompts, 1), M = level(prompts, 2), span = cycle(prompts), cyc = Math.floor(day / span), at = mod(day, span);
+    return mix(shuffle(E, 'daily-' + cyc).slice(at * 4, at * 4 + 4), shuffle(M, 'daily-' + cyc).slice(at * 3, at * 3 + 3));
+  }
+  const ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const cleanCode = s => String(s || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 5);
+  const validCode = s => s.length === 5 && [...s].every(c => ABC.includes(c));
+  const random = (prompts, code) => mix(shuffle(level(prompts, 1), 'random-' + code), shuffle(level(prompts, 2), 'random-' + code));
+  function newCode(prompts, avoid, rand = Math.random) {
+    const no = new Set((avoid || []).map(p => p.id)); let c;
+    for (let i = 0; i < 200; i++) {
+      c = Array.from({ length: 5 }, () => ABC[Math.floor(rand() * ABC.length)]).join('');
+      if (!random(prompts, c).some(p => no.has(p.id))) break;
+    }
+    return c;
+  }
+  function money(n) {
+    for (const [v, u] of [[1e12, 'T'], [1e9, 'B'], [1e6, 'M'], [1e3, 'K']]) if (n >= v * .99995) {
+      const x = n / v; if (x >= 999.5) return money(v * 1000);
+      return '$' + (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2)) + u;
+    }
+    return '$' + n.toFixed(2);
+  }
+  const api = { EPOCH, ROUNDS, SECONDS, TIERS, add, worth, norm, loose, index, learn, match, dayOf, cycle, daily, random, newCode, cleanCode, validCode, money, rng };
+  if (typeof module !== 'undefined') module.exports = api; else root.TR = api;
+})(this);

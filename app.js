@@ -1,0 +1,239 @@
+{
+  const $ = id => document.getElementById(id), P = TR_PROMPTS, T = TR.TIERS;
+  const byId = new Map(P.map(p => [p.id, p])), calm = matchMedia('(prefers-reduced-motion: reduce)');
+  TR.learn(P);
+  /* Falls back to memory when the browser blocks or fills up storage. */
+  const mem = {}, store = {
+    get(k) { if (k in mem) return mem[k]; try { return JSON.parse(localStorage.getItem('tr2:' + k)); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem('tr2:' + k, JSON.stringify(v)); delete mem[k]; } catch { mem[k] = v; } },
+  };
+  const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+  const dateText = (d, timeZone) => d.toLocaleDateString('en-CA', { month: 'long', day: 'numeric', timeZone });
+  const times = pts => (pts < 0 ? '÷' : '×') + (n => n >= 10 ? n.toFixed(1) : n.toFixed(2))(TR.worth(Math.abs(pts)));
+
+  /* game = { mode, key, ids, rounds: [{ said, name, tier }], deadline, done } */
+  let game = null, anim = null, shownPts = 0, nextAt = 0;
+  const today = () => TR.dayOf(new Date());
+  const valid = g => !!(g && Array.isArray(g.ids) && g.ids.length === TR.ROUNDS && g.ids.every(i => byId.has(i)) && Array.isArray(g.rounds) && g.rounds.length <= TR.ROUNDS && g.rounds.every(r => r && T[r.tier]));
+  const load = mode => { const g = store.get(mode); return valid(g) && (mode === 'random' || g.key === today()) ? g : null; };
+  const save = () => store.set(game.mode, game);
+  /* Another tab may be further along in this same game. If so, pick up from there. */
+  function sync() {
+    const g = game && store.get(game.mode);
+    if (!valid(g) || g.key !== game.key || g.ids.join() !== game.ids.join() || g.rounds.length < game.rounds.length) return false;
+    if (g.rounds.length === game.rounds.length && g.deadline === game.deadline) return false;
+    game = g; enter(); return true;
+  }
+  const sums = g => g.rounds.reduce((a, r) => (a.push(TR.add(a[a.length - 1], r.tier)), a), [0]);
+  const total = g => { const s = sums(g); return s[s.length - 1]; };
+  const stats = () => Object.assign({ played: 0, streak: 0, last: null, best: 0, rPlayed: 0, rBest: 0 }, store.get('stats'));
+
+  /* Sound: a 8-bit opening bell, plus short tones for hits and misses */
+  let audio = null, muted = store.get('muted') === true;
+  function tone(freq, at, len, vol, type = 'square') {
+    const t = audio.currentTime + at, o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.value = freq; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(vol, t + .004); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+    o.connect(g).connect(audio.destination); o.start(t); o.stop(t + len);
+  }
+  function play(what) {
+    if (muted) return;
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume();
+      if (what === 'bell') for (let i = 0; i < 6; i++) { tone(1047, i * .15, .14, .035); tone(1568, i * .15 + .03, .3, .025); }
+      else if (what === 'fill') { [523, 659, 784, 1047].forEach((f, i) => tone(f, i * .07, .12, .035)); }
+      else { tone(196, 0, .1, .04); tone(147, .1, .2, .04); };
+    } catch {}
+  }
+  const soundLabel = () => { $('sound').textContent = muted ? 'Sound off' : 'Sound on'; };
+  soundLabel(); $('sound').onclick = () => { muted = !muted; store.set('muted', muted); soundLabel(); if (!muted) play('fill'); };
+
+  /* Menu */
+  function countdown() {
+    const n = new Date(), m = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1), s = Math.max(0, Math.floor((m - n) / 1000));
+    return [s / 3600, s / 60 % 60, s % 60].map(x => String(Math.floor(x)).padStart(2, '0')).join(':');
+  }
+  /* Locked until launch day, midnight local time. Add #preview to the address to play early. */
+  const locked = () => today() < 0 && !TR_CONFIG.preview && location.hash !== '#preview';
+  function menuNotes() {
+    const shut = locked();
+    for (const id of ['playDaily', 'playRandom', 'code']) $(id).disabled = shut;
+    $('codeForm').hidden = shut;
+    if (shut) {
+      const d = -today() - 1;
+      $('dailyNote').textContent = `Opens December 31. ${d ? d + (d === 1 ? ' day ' : ' days ') : ''}${countdown()} to go.`;
+      $('randomNote').textContent = 'Random games open the same day.';
+      $('playDaily').textContent = $('playRandom').textContent = 'Opens December 31';
+      return;
+    }
+    const d = load('daily'), r = load('random');
+    $('dailyNote').textContent = d && d.done ? `You closed at ${TR.money(TR.worth(total(d)))}. Next game in ${countdown()}.`
+      : d ? `You're on prompt ${Math.min(d.rounds.length + 1, 7)} of 7, and the clock is still running.` : `${dateText(new Date())}. The same seven prompts for everyone, one try a day.`;
+    $('playDaily').textContent = d && d.done ? "See today's results" : d ? "Resume today's game" : "Play today's game";
+    const open = r && !r.done;
+    $('randomNote').textContent = open ? `Game ${r.key} is still open on prompt ${Math.min(r.rounds.length + 1, 7)} of 7.` : 'Seven prompts pulled at random. Play as many as you like.';
+    $('playRandom').textContent = open ? 'Resume random game' : 'Play a random game';
+  }
+  function showMenu() {
+    game = null; anim = null; $('game').hidden = true; $('menu').hidden = false; document.querySelector('footer').hidden = false; $('where').textContent = dateText(new Date()); $('codeMsg').textContent = '';
+    menuNotes();
+    const s = stats(), live = s.last !== null && today() - s.last <= 1 ? s.streak : 0;
+    $('stats').replaceChildren(...[['Daily games', s.played], ['Day streak', live], ['Best daily', s.played ? TR.money(TR.worth(s.best)) : '–'], ['Best random', s.rPlayed ? TR.money(TR.worth(s.rBest)) : '–']]
+      .map(([k, v]) => { const d = el('div'); d.append(el('dt', k), el('dd', v)); return d; }));
+    paint(); scrollTo(0, 0);
+  }
+
+  /* Playing */
+  function start(mode, key, prompts) { game = { mode, key, ids: prompts.map(p => p.id), rounds: [], deadline: null, done: false }; save(); play('bell'); enter(); }
+  function openDaily() { const g = load('daily'); if (g) { game = g; enter(); } else start('daily', today(), TR.daily(P, today())); }
+  function newRandom() { const d = load('daily'); start(...(c => ['random', c, TR.random(P, c)])(TR.newCode(P, d && d.done ? [] : TR.daily(P, today())))); }
+  function enter() {
+    $('menu').hidden = true; $('game').hidden = false; document.querySelector('footer').hidden = true; anim = null; scrollTo(0, 0);
+    $('where').textContent = game.mode === 'daily' ? "Today's game" : 'Game ' + game.key;
+    trades();
+    if (game.done) finish(false);
+    else if (game.deadline || !game.rounds.length) ask();
+    else filled(false);
+  }
+  const prompt = () => byId.get(game.ids[game.rounds.length]);
+  function ask() {
+    if (!game.deadline) { game.deadline = Date.now() + TR.SECONDS * 1000; save(); }
+    $('round').textContent = `Prompt ${game.rounds.length + 1} of ${TR.ROUNDS}`;
+    $('prompt').textContent = prompt().q;
+    $('order').hidden = false; $('next').hidden = true; $('result').replaceChildren(); $('reject').textContent = ''; $('answer').value = '';
+    document.querySelector('.clock').hidden = document.querySelector('.bar').hidden = false;
+    net(total(game)); paint(); tick();
+    if (game && game.deadline) $('answer').focus({ preventScroll: true });
+  }
+  function tick() {
+    if (!game || !game.deadline) return;
+    const left = (game.deadline - Date.now()) / 1000;
+    if (left <= 0) {
+      /* A good answer still in the box at the bell counts. */
+      const said = $('answer').value.trim(), hit = said && TR.match(prompt(), said);
+      return settle(hit ? { said, name: hit.name, tier: hit.tier } : { said: '', name: '', tier: 'x' });
+    }
+    const n = Math.min(TR.SECONDS, Math.ceil(left));
+    $('secs').textContent = '0:' + String(n).padStart(2, '0'); $('fill').style.width = Math.min(100, left / TR.SECONDS * 100) + '%';
+    document.querySelector('.clock').classList.toggle('low', n <= 7);
+  }
+  function submit(e) {
+    e.preventDefault();
+    if (!game || !game.deadline) return;
+    const said = $('answer').value.trim(); if (!said) return;
+    if (Date.now() >= game.deadline) return tick();
+    if (sync()) return;
+    const hit = TR.match(prompt(), said);
+    if (hit) return settle({ said, name: hit.name, tier: hit.tier });
+    $('reject').textContent = `“${said}” isn't on our list. Try another.`; play('reject');
+    $('answer').select(); tick();
+  }
+  function settle(r) {
+    if (sync()) return;
+    const from = total(game);
+    game.rounds.push(r); game.deadline = null;
+    if (game.rounds.length === TR.ROUNDS) { game.done = true; record(); }
+    play(game.done ? 'bell' : r.tier === 'x' ? 'reject' : 'fill'); save(); trades(); nextAt = Date.now() + 350;
+    anim = calm.matches ? null : { from, t0: performance.now() };
+    filled(true);
+  }
+  function record() {
+    const s = stats(), pts = total(game);
+    if (game.mode === 'daily') { if (s.last !== null && game.key <= s.last) return; s.played++; s.streak = s.last !== null && game.key - s.last === 1 ? s.streak + 1 : 1; s.last = game.key; s.best = Math.max(s.best, pts); }
+    else { s.rPlayed++; s.rBest = Math.max(s.rBest, pts); }
+    store.set('stats', s);
+  }
+  function filled(fresh) {
+    const i = game.rounds.length - 1, r = game.rounds[i], p = byId.get(game.ids[i]), t = T[r.tier], s = sums(game);
+    $('round').textContent = `Prompt ${i + 1} of ${TR.ROUNDS}`; $('secs').textContent = ''; $('fill').style.width = '0';
+    $('prompt').textContent = p.q; $('order').hidden = true; $('reject').textContent = '';
+    const out = [];
+    if (r.tier === 'x') out.push(el('p', 'Out of time', 'big x'), el('p', s[i] ? `The bear drags you from ${TR.money(TR.worth(s[i]))} down to ${TR.money(TR.worth(s[i + 1]))}.` : "The bear showed up, but you can't fall below $1."));
+    else out.push(el('p', r.name, 'big'), el('p', `${t.name}, ${times(t.pts)}`, r.tier), el('p', `${TR.money(TR.worth(s[i]))} is now ${TR.money(TR.worth(s[i + 1]))}.`));
+    if (r.tier !== 'u') {
+      const rare = TR.index(p).list.filter(a => a.tier === 'u').slice(0, 3).map(a => a.name);
+      out.push(el('p', `${rare.length > 1 ? 'Unicorns' : 'The unicorn'} here: ${rare.join(', ')}${p.t.u.split(';').length > 3 ? ' and others' : ''}.`, 'dim'));
+    }
+    $('result').replaceChildren(...out);
+    $('next').hidden = false; $('next').textContent = game.done ? 'See your results' : 'Next prompt';
+    net(s[i + 1]); paint(); if (fresh) $('next').focus({ preventScroll: true });
+  }
+  function next() {
+    if (!game || game.deadline || Date.now() < nextAt) return;
+    anim = null; if (game.done) finish(true); else ask();
+  }
+  function shareText() {
+    const name = game.mode === 'daily' ? 'Trillionaire, ' + dateText(new Date((TR.EPOCH + game.key) * 864e5), 'UTC') : 'Trillionaire, game ' + game.key;
+    const url = TR_CONFIG.siteUrl && TR_CONFIG.siteUrl + (game.mode === 'random' ? '?game=' + game.key : '');
+    return [name, `Closed at ${TR.money(TR.worth(total(game)))} (${total(game)}/700)`, game.rounds.map(r => T[r.tier].sq).join(''), url].filter(Boolean).join('\n');
+  }
+  function finish(fresh) {
+    const pts = total(game);
+    document.querySelector('.clock').hidden = document.querySelector('.bar').hidden = true;
+    $('order').hidden = $('next').hidden = true; $('reject').textContent = '';
+    $('prompt').textContent = pts === 700 ? 'You made the full trillion' : 'Closing bell';
+    const best = game.rounds.reduce((a, r) => T[r.tier].pts > T[a.tier].pts ? r : a);
+    const acts = el('div', null, 'acts'), copy = el('button', 'Copy result to share', 'go'), again = el('button', 'Play a random game', 'go alt'), menu = el('button', 'Back to menu'), msg = el('p', '', 'dim');
+    [copy, again, menu].forEach(b => b.type = 'button'); msg.setAttribute('role', 'status');
+    copy.onclick = async () => {
+      const text = shareText();
+      try { await navigator.clipboard.writeText(text); msg.textContent = 'Copied. Paste it anywhere.'; }
+      catch { const a = el('textarea'); a.rows = 5; a.readOnly = true; a.value = text; a.setAttribute('aria-label', 'Your result'); msg.replaceChildren(a); a.select(); }
+    };
+    again.onclick = newRandom; menu.onclick = showMenu; acts.append(copy, msg, again, menu);
+    $('result').replaceChildren(el('p', TR.money(TR.worth(pts)), 'big'), el('p', `${pts} of 700 points`), el('p', game.rounds.map(r => T[r.tier].sq).join(' ')),
+      ...(best.tier === 'x' ? [] : [el('p', `Best answer: ${best.name}, ${T[best.tier].name.toLowerCase()}.`, 'dim')]),
+      ...(game.mode === 'random' ? [el('p', `Send code ${game.key} to a friend and they get the same seven prompts.`, 'dim')] : []), acts);
+    net(pts); paint(); if (fresh) { scrollTo(0, 0); copy.focus({ preventScroll: true }); }
+  }
+  function trades() {
+    const s = sums(game);
+    $('log').hidden = !game.rounds.length; $('log').className = game.done ? 'card' : 'card mid';
+    $('trades').replaceChildren(...game.rounds.map((r, i) => {
+      const li = el('li'), q = byId.get(game.ids[i]).q.replace(/^Name (someone )?/, (m, a) => a ? 'Someone ' : '').replace(/^./, c => c.toUpperCase());
+      li.append(el('span', q), el('b', r.name || 'None'), el('b', TR.money(TR.worth(s[i + 1]))), el('i', `${T[r.tier].name} ${times(T[r.tier].pts)}`, r.tier));
+      return li;
+    }).reverse());
+  }
+  const net = pts => { $('net').textContent = TR.money(TR.worth(Math.abs(pts))); };
+
+  /* Scene */
+  function paint() {
+    const c = $('scene'), d = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, h = c.clientHeight; if (!w || !h) return;
+    if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
+    const now = performance.now(), wide = w > 760, to = game ? total(game) : 0;
+    shownPts = to;
+    if (anim) { const k = (now - anim.t0) / 1300; if (k >= 1) anim = null; else shownPts = anim.from + (to - anim.from) * k * k * (3 - 2 * k); }
+    const x = c.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0);
+    TRScene.draw(x, w, h, { pts: shownPts, t: calm.matches ? 0 : now / 1000, scale: wide && h > 640 ? 4 : 3, x: wide ? (game ? .74 : .9) : .7, shop: wide ? .04 : .03, hold: wide ? .16 : .04, fire: !!anim && to > anim.from, bear: !!game && game.rounds.length > 0 && game.rounds[game.rounds.length - 1].tier === 'x', marks: !!game, font: wide ? 22 : 18 });
+  }
+  let last = 0;
+  function loop(now) { requestAnimationFrame(loop); if (now - last > (anim ? 30 : 80) && !(calm.matches && !anim)) { last = now; paint(); } }
+  requestAnimationFrame(loop);
+  const sizes = new ResizeObserver(() => paint()); sizes.observe($('scene'));
+  if (document.fonts) document.fonts.ready.then(paint);
+
+  /* Fixed furniture */
+  const row = Object.entries(T).filter(([k]) => k !== 'x');
+  $('prices').tBodies[0].append(...row.map(([k, t]) => { const tr = el('tr'); tr.append(el('td', t.name, k), el('td', t.pts), el('td', times(t.pts))); return tr; }));
+  if (/^[A-Za-z0-9._]{1,30}$/.test(TR_CONFIG.instagram)) { $('insta').href = 'https://www.instagram.com/' + TR_CONFIG.instagram + '/'; $('insta').textContent = 'Follow @' + TR_CONFIG.instagram + ' on Instagram'; $('insta').hidden = false; }
+
+  addEventListener('storage', () => { if (game) sync(); else menuNotes(); });
+  addEventListener('hashchange', menuNotesIfMenu);
+  function menuNotesIfMenu() { if (!game) menuNotes(); }
+  function loadCode(raw) {
+    if (locked()) return;
+    const c = TR.cleanCode(raw);
+    if (!TR.validCode(c)) { $('codeMsg').textContent = 'Codes are five letters and numbers, like K7MPX.'; return; }
+    $('code').value = ''; start('random', c, TR.random(P, c));
+  }
+  $('home').onclick = showMenu; $('playDaily').onclick = openDaily; $('next').onclick = next; $('order').onsubmit = submit;
+  $('playRandom').onclick = () => { const r = load('random'); if (r && !r.done) { game = r; enter(); } else newRandom(); };
+  $('codeForm').onsubmit = e => { e.preventDefault(); loadCode($('code').value); };
+  setInterval(tick, 100);
+  setInterval(() => { if (!game) menuNotes(); }, 1000);
+  addEventListener('visibilitychange', () => { if (!document.hidden) game ? tick() : menuNotes(); });
+
+  showMenu();
+  const linked = new URLSearchParams(location.search).get('game');
+  if (linked) $('code').value = TR.cleanCode(linked);
+}

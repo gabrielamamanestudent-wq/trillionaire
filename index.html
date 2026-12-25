@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Trillionaire</title>
+<meta name="claude:search" content="A pixel art daily finance trivia game. Players get seven Name a... prompts with 25 seconds each; rarer answers multiply a net worth that starts at one dollar, floating a hot-air balloon from a sunset city street up to the moon at one trillion. A bull rides it up and a bear drags it down. Has a daily game, random games with share codes, and a personal record.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Seven finance prompts, 25 seconds each. Rare answers turn $1 into $1 trillion.">
+<meta name="theme-color" content="#d9708d">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' shape-rendering='crispEdges'%3E%3Cpath fill='%232a1830' d='M4 0h8v1h2v2h1v6h-1v2h-2v1H4v-1H2V9H1V3h1V1h2z'/%3E%3Cpath fill='%2326a567' d='M4 1h8v1h1v2h1v4h-1v2h-2v1H5v-1H3V8H2V4h1V2h1z'/%3E%3Cpath fill='%23fff3d6' d='M6 1h4v10H6z'/%3E%3Cpath fill='%23c07a3e' d='M5 13h6v3H5z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jersey+10&family=DM+Sans:wght@400..700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="scene" aria-hidden="true"></canvas>
+<header>
+  <button id="home" class="mark" type="button" aria-label="Back to menu">Menu</button>
+  <span id="where"></span>
+  <button id="sound" type="button"></button>
+</header>
+
+<main id="menu">
+  <section class="hero">
+    <h1 class="logo">Trillionaire</h1>
+    <p class="tag">Turn $1 into $1 trillion</p>
+    <div class="card desk">
+      <article>
+        <h2>Today's game</h2>
+        <p id="dailyNote"></p>
+        <button id="playDaily" class="go" type="button">Play today's game</button>
+      </article>
+      <article>
+        <h2>Random game</h2>
+        <p id="randomNote"></p>
+        <button id="playRandom" class="go alt" type="button">Play a random game</button>
+        <form id="codeForm">
+          <label for="code">Have a friend's game code?</label>
+          <div><input id="code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="K7MPX"><button type="submit">Load</button></div>
+          <p id="codeMsg" role="status"></p>
+        </form>
+      </article>
+    </div>
+  </section>
+  <section class="info">
+    <div>
+      <h2>What each answer pays</h2>
+      <table id="prices"><thead><tr><th>Answer</th><th>Points</th><th>Net worth</th></tr></thead><tbody></tbody></table>
+    </div>
+    <div>
+      <h2>How it works</h2>
+      <ul>
+        <li>The clock starts as soon as you press play, and keeps running if you leave the page.</li>
+        <li>Seven prompts, 25 seconds each. The first answer that is on our list is locked in.</li>
+        <li>An answer that isn't on the list bounces, and guessing again is free. Whatever good answer is in the box at the bell counts too.</li>
+        <li>Run out of time and the bear drags you down: your net worth is divided by 3.27, but never below $1.</li>
+        <li>Small typos are fine.</li>
+        <li>Rarity is our own call for each answer. It isn't based on what other players typed.</li>
+      </ul>
+      <h2>Your record</h2>
+      <dl id="stats"></dl>
+    </div>
+  </section>
+</main>
+
+<main id="game" hidden>
+  <div class="net"><span>Net worth</span><b id="net"></b></div>
+  <section id="ticket" class="card">
+    <div class="clock"><span id="round"></span><b id="secs" role="timer"></b></div>
+    <div class="bar"><i id="fill"></i></div>
+    <h1 id="prompt"></h1>
+    <form id="order">
+      <label for="answer" class="sr">Your answer</label>
+      <input id="answer" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send" maxlength="60" placeholder="Type one answer">
+      <button class="go" type="submit">Lock it in</button>
+    </form>
+    <p id="reject" role="alert"></p>
+    <div id="result" aria-live="polite"></div>
+    <button id="next" class="go" type="button" hidden>Next prompt</button>
+  </section>
+  <section id="log" class="card">
+    <h2>Your answers</h2>
+    <ol id="trades"></ol>
+  </section>
+</main>
+
+<footer>
+  <a id="insta" hidden rel="noopener" target="_blank"></a>
+  <p>Trillionaire is a trivia game. Your net worth is a score, and nothing here is financial advice. Company and brand names belong to their owners.</p>
+</footer>
+<script src="config.js"></script>
+<script src="prompts.js"></script>
+<script src="engine.js"></script>
+<script src="scene.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
